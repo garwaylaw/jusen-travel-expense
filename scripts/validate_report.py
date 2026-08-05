@@ -10,6 +10,25 @@ import sys
 import openpyxl
 
 
+def find_data_range(ws):
+    """动态检测数据行范围和合计行位置"""
+    # 检查合并单元格，找到合计行（通常是 B{N}:N{N} 合并）
+    total_row = None
+    for merged_range in ws.merged_cells.ranges:
+        if merged_range.min_col == 2 and merged_range.max_col == 14:
+            total_row = merged_range.min_row
+
+    # 扫描数据行：从第4行开始，到合计行前或空行
+    max_scan = total_row if total_row else 100
+    data_rows = []
+    for row_num in range(4, max_scan):
+        seq = ws.cell(row=row_num, column=1).value
+        if seq is not None:
+            data_rows.append(row_num)
+
+    return data_rows, total_row
+
+
 def validate_report(file_path):
     """验证报销单数据完整性"""
     wb = openpyxl.load_workbook(file_path)
@@ -19,19 +38,18 @@ def validate_report(file_path):
     warnings = []
     info = []
 
-    # 找到数据行范围（从第4行开始，到第一个空行或第22行）
-    data_rows = []
-    for row_num in range(4, 23):
-        seq = ws.cell(row=row_num, column=1).value
-        if seq is not None:
-            data_rows.append(row_num)
-    
+    # 动态检测数据行范围
+    data_rows, total_row = find_data_range(ws)
+
     if not data_rows:
         errors.append("未找到任何数据行")
         return errors, warnings, info
 
     last_data_row = data_rows[-1]
+    scan_limit = total_row if total_row else last_data_row + 5
     info.append(f"数据行范围: Row {data_rows[0]} ~ Row {last_data_row}，共 {len(data_rows)} 行")
+    if total_row:
+        info.append(f"合计行（合并单元格）: Row {total_row}")
 
     # === 检查1: 序号连贯性 ===
     seq_errors = []
@@ -127,7 +145,24 @@ def validate_report(file_path):
 
     # === 检查7: 残留数据 ===
     residue_errors = []
-    for row_num in range(last_data_row + 1, 23):
+    for row_num in range(last_data_row + 1, scan_limit):
+        # 跳过合并单元格的非左上角单元格
+        is_merged = False
+        for merged_range in ws.merged_cells.ranges:
+            if (merged_range.min_row <= row_num <= merged_range.max_row and
+                merged_range.min_col <= 1 and merged_range.max_col >= 14):
+                is_merged = True
+                break
+        if is_merged:
+            # 检查合并单元格左上角的值是否为合计公式
+            cell_val = ws.cell(row=row_num, column=2).value
+            if cell_val and row_num == total_row:
+                # 合计行，检查公式
+                if isinstance(cell_val, str) and cell_val.startswith("=SUM"):
+                    pass  # 正常
+                else:
+                    info.append(f"Row{row_num} 合计行值: {cell_val}")
+            continue
         for col in range(1, 15):
             cell = ws.cell(row=row_num, column=col)
             if cell.value is not None:
