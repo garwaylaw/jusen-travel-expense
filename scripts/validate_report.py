@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
-报销单数据验证脚本
-检查报销单Excel文件的序号连贯性、日期连续性、N列公式正确性、合计金额一致性等。
+报销单数据验证脚本（2026-09-09 新版 15 列模板）
+列结构: A序号 B起始日期 C终止日期 D起始地址 E结束地址 F业务事项
+        G长途交通费(飞机) H长途交通费(火车) I住宿费 J市内交通费 K业务招待费
+        L私车公用里程费 M其他费用 N误餐费 O小计(=SUM(G:N))
 
 用法: python validate_report.py <excel文件路径>
 """
@@ -9,21 +11,42 @@
 import sys
 import openpyxl
 
+# 列定义（1-based）
+COL_SEQ = 1
+COL_START = 2
+COL_END = 3
+COL_ADDR_FROM = 4
+COL_ADDR_TO = 5
+COL_BIZ = 6
+COL_FLY = 7      # G 长途交通费(飞机)
+COL_TRAIN = 8    # H 长途交通费(火车)
+COL_HOTEL = 9    # I 住宿费
+COL_CITY = 10    # J 市内交通费
+COL_BIZMEAL = 11 # K 业务招待费
+COL_PRIVATE = 12 # L 私车公用
+COL_OTHER = 13   # M 其他费用
+COL_MEAL = 14    # N 误餐费
+COL_SUBTOTAL = 15 # O 小计
+
+# 模板固定结构行（非数据行）
+TEMPLATE_LABELS = ("说明", "报销人", "复核人", "部门负责人")
+
 
 def find_data_range(ws):
-    """动态检测数据行范围和合计行位置"""
-    # 检查合并单元格，找到合计行（通常是 B{N}:N{N} 合并）
+    """动态检测数据行范围。合计行 = G列含列合计SUM公式（=SUM(G4:Gxx)）的行"""
     total_row = None
-    for merged_range in ws.merged_cells.ranges:
-        if merged_range.min_col == 2 and merged_range.max_col == 14:
-            total_row = merged_range.min_row
-
-    # 扫描数据行：从第4行开始，到合计行前或空行
-    max_scan = total_row if total_row else 100
-    data_rows = []
+    max_scan = min(ws.max_row, 60)
     for row_num in range(4, max_scan):
-        seq = ws.cell(row=row_num, column=1).value
-        if seq is not None:
+        g_val = ws.cell(row=row_num, column=COL_FLY).value
+        if isinstance(g_val, str) and g_val.startswith("=SUM("):
+            total_row = row_num
+            break
+
+    data_rows = []
+    for row_num in range(4, total_row if total_row else max_scan):
+        seq = ws.cell(row=row_num, column=COL_SEQ).value
+        # 序号必须是数字（排除说明行等模板文字行）
+        if isinstance(seq, (int, float)):
             data_rows.append(row_num)
 
     return data_rows, total_row
@@ -38,7 +61,6 @@ def validate_report(file_path):
     warnings = []
     info = []
 
-    # 动态检测数据行范围
     data_rows, total_row = find_data_range(ws)
 
     if not data_rows:
@@ -49,12 +71,12 @@ def validate_report(file_path):
     scan_limit = total_row if total_row else last_data_row + 5
     info.append(f"数据行范围: Row {data_rows[0]} ~ Row {last_data_row}，共 {len(data_rows)} 行")
     if total_row:
-        info.append(f"合计行（合并单元格）: Row {total_row}")
+        info.append(f"合计行: Row {total_row}")
 
     # === 检查1: 序号连贯性 ===
     seq_errors = []
     for i, row_num in enumerate(data_rows, start=1):
-        seq = ws.cell(row=row_num, column=1).value
+        seq = ws.cell(row=row_num, column=COL_SEQ).value
         if seq != i:
             seq_errors.append(f"Row{row_num} 序号={seq}，期望={i}")
     if seq_errors:
@@ -62,40 +84,43 @@ def validate_report(file_path):
     else:
         info.append("序号连贯性: 通过")
 
-    # === 检查2: N列SUM公式 ===
+    # === 检查2: O列SUM公式 ===
     formula_errors = []
     for row_num in data_rows:
-        n_val = ws.cell(row=row_num, column=14).value
-        expected = f"=SUM(G{row_num}:M{row_num})"
-        if n_val != expected:
-            formula_errors.append(f"Row{row_num} N列={n_val}，期望={expected}")
+        o_val = ws.cell(row=row_num, column=COL_SUBTOTAL).value
+        expected = f"=SUM(G{row_num}:N{row_num})"
+        if o_val != expected:
+            formula_errors.append(f"Row{row_num} O列={o_val}，期望={expected}")
     if formula_errors:
-        errors.append(f"N列SUM公式错误: {'; '.join(formula_errors)}")
+        errors.append(f"O列SUM公式错误: {'; '.join(formula_errors)}")
     else:
-        info.append("N列SUM公式: 通过")
+        info.append("O列SUM公式: 通过")
 
     # === 检查3: 日期格式 ===
     date_warnings = []
     for row_num in data_rows:
-        start_date = ws.cell(row=row_num, column=2).value
-        end_date = ws.cell(row=row_num, column=3).value
-        if start_date and not isinstance(start_date, str):
-            date_warnings.append(f"Row{row_num} 起始日期不是字符串: {start_date}")
-        if end_date and not isinstance(end_date, str):
-            date_warnings.append(f"Row{row_num} 终止日期不是字符串: {end_date}")
+        for col, name in ((COL_START, "起始日期"), (COL_END, "终止日期")):
+            v = ws.cell(row=row_num, column=col).value
+            if v and not isinstance(v, str):
+                date_warnings.append(f"Row{row_num} {name}不是字符串: {v}")
     if date_warnings:
         warnings.append(f"日期格式: {'; '.join(date_warnings)}")
     else:
         info.append("日期格式: 通过")
 
-    # === 检查4: 地址仅在有长途交通费时填写 ===
+    # === 检查4: 地址规则（有长途/住宿/市内任一费用即可填地址）===
     addr_warnings = []
     for row_num in data_rows:
-        start_addr = ws.cell(row=row_num, column=4).value
-        end_addr = ws.cell(row=row_num, column=5).value
-        long_transport = ws.cell(row=row_num, column=7).value
-        if (start_addr or end_addr) and not long_transport:
-            addr_warnings.append(f"Row{row_num} 有地址但无长途交通费")
+        start_addr = ws.cell(row=row_num, column=COL_ADDR_FROM).value
+        end_addr = ws.cell(row=row_num, column=COL_ADDR_TO).value
+        has_transport = any(
+            ws.cell(row=row_num, column=c).value
+            for c in (COL_FLY, COL_TRAIN, COL_HOTEL, COL_CITY)
+        )
+        if (start_addr or end_addr) and not has_transport:
+            addr_warnings.append(f"Row{row_num} 有地址但无长途/住宿/市内交通费")
+        if not (start_addr or end_addr) and has_transport:
+            addr_warnings.append(f"Row{row_num} 有长途/住宿/市内费用但未填地址")
     if addr_warnings:
         warnings.append(f"地址规则: {'; '.join(addr_warnings)}")
     else:
@@ -104,17 +129,16 @@ def validate_report(file_path):
     # === 检查5: 误餐费条件 ===
     meal_warnings = []
     for row_num in data_rows:
-        meal = ws.cell(row=row_num, column=13).value
-        long_t = ws.cell(row=row_num, column=7).value
-        hotel = ws.cell(row=row_num, column=8).value
-        city_t = ws.cell(row=row_num, column=9).value
-        business = ws.cell(row=row_num, column=6).value
-        # 代驾费行不算
+        meal = ws.cell(row=row_num, column=COL_MEAL).value
+        business = ws.cell(row=row_num, column=COL_BIZ).value
+        has_qualifying = any(
+            ws.cell(row=row_num, column=c).value
+            for c in (COL_FLY, COL_TRAIN, COL_HOTEL, COL_CITY)
+        )
         if business == "代驾费":
             if meal:
                 meal_warnings.append(f"Row{row_num} 代驾费行不应有误餐费")
             continue
-        has_qualifying = long_t or hotel or city_t
         if meal and not has_qualifying:
             meal_warnings.append(f"Row{row_num} 有误餐费但无长途/住宿/市内交通费")
     if meal_warnings:
@@ -124,18 +148,19 @@ def validate_report(file_path):
 
     # === 检查6: 合计金额 ===
     col_map = {
-        "长途交通费": 7, "住宿费": 8, "市内交通费": 9,
-        "业务招待费": 10, "私车公用里程费": 11, "其他费用": 12, "误餐费": 13
+        "长途交通费(飞机)": COL_FLY, "长途交通费(火车)": COL_TRAIN,
+        "住宿费": COL_HOTEL, "市内交通费": COL_CITY, "业务招待费": COL_BIZMEAL,
+        "私车公用里程费": COL_PRIVATE, "其他费用": COL_OTHER, "误餐费": COL_MEAL,
     }
     sums = {}
     for name, col in col_map.items():
-        total = 0
-        for row_num in data_rows:
-            val = ws.cell(row=row_num, column=col).value
-            if isinstance(val, (int, float)):
-                total += val
+        total = sum(
+            ws.cell(row=row_num, column=col).value or 0
+            for row_num in data_rows
+            if isinstance(ws.cell(row=row_num, column=col).value, (int, float))
+        )
         sums[name] = total
-    
+
     grand_total = sum(sums.values())
     info.append("各列合计:")
     for name, val in sums.items():
@@ -143,52 +168,39 @@ def validate_report(file_path):
             info.append(f"  {name}: {val:.2f}")
     info.append(f"  总计: {grand_total:.2f}")
 
-    # === 检查7: 残留数据 ===
+    # === 检查7: 残留数据（说明行/签字行等模板结构除外）===
     residue_errors = []
     for row_num in range(last_data_row + 1, scan_limit):
-        # 跳过合并单元格的非左上角单元格
-        is_merged = False
-        for merged_range in ws.merged_cells.ranges:
-            if (merged_range.min_row <= row_num <= merged_range.max_row and
-                merged_range.min_col <= 1 and merged_range.max_col >= 14):
-                is_merged = True
-                break
-        if is_merged:
-            # 检查合并单元格左上角的值是否为合计公式
-            cell_val = ws.cell(row=row_num, column=2).value
-            if cell_val and row_num == total_row:
-                # 合计行，检查公式
-                if isinstance(cell_val, str) and cell_val.startswith("=SUM"):
-                    pass  # 正常
-                else:
-                    info.append(f"Row{row_num} 合计行值: {cell_val}")
-            continue
         for col in range(1, 15):
             cell = ws.cell(row=row_num, column=col)
-            if cell.value is not None:
-                residue_errors.append(f"Row{row_num} Col{col} 有残留数据: {cell.value}")
+            if cell.value is None:
+                continue
+            # 合计行的公式列正常
+            if row_num == total_row and isinstance(cell.value, str) and cell.value.startswith("=SUM"):
+                continue
+            # 模板固定文字（说明/签字）
+            if isinstance(cell.value, str) and any(k in str(cell.value) for k in TEMPLATE_LABELS):
+                continue
+            residue_errors.append(f"Row{row_num} Col{col} 有残留数据: {cell.value}")
     if residue_errors:
         errors.append(f"残留数据: {'; '.join(residue_errors)}")
     else:
         info.append("残留数据: 无")
 
-    # === 检查8: 日期连续性（仅对非代驾费行）===
+    # === 检查8: 日期连续性 ===
     continuity_errors = []
     prev_end = None
     for row_num in data_rows:
-        business = ws.cell(row=row_num, column=6).value
+        business = ws.cell(row=row_num, column=COL_BIZ).value
         if business == "代驾费":
             continue
-        start_date = ws.cell(row=row_num, column=2).value
-        end_date = ws.cell(row=row_num, column=3).value
+        start_date = ws.cell(row=row_num, column=COL_START).value
+        end_date = ws.cell(row=row_num, column=COL_END).value
         if prev_end and start_date:
-            # 解析日期比较 (格式如 "7-15")
             try:
                 prev_m, prev_d = map(int, str(prev_end).split("-"))
                 curr_m, curr_d = map(int, str(start_date).split("-"))
-                prev_total = prev_m * 100 + prev_d
-                curr_total = curr_m * 100 + curr_d
-                if curr_total != prev_total:
+                if curr_m * 100 + curr_d != prev_m * 100 + prev_d:
                     continuity_errors.append(
                         f"Row{row_num} 起始日期={start_date}，上一行终止日期={prev_end}，不连续"
                     )

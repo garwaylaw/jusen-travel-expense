@@ -11,8 +11,8 @@ PDF 电子发票批量信息提取脚本
     python extract_invoice_info.py <发票文件夹路径> [--output <缓存文件路径>]
 
 示例:
-    python extract_invoice_info.py /Users/garway/Documents/Jusen/报销/发票
-    python extract_invoice_info.py /Users/garway/Documents/Jusen/报销/发票 --output /tmp/_invoice_cache.json
+    python extract_invoice_info.py {{报销工作目录}}/发票
+    python extract_invoice_info.py {{报销工作目录}}/发票 --output /tmp/_invoice_cache.json
 
 输出:
     默认输出到 <发票文件夹>/../_invoice_cache.json
