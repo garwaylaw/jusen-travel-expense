@@ -85,8 +85,24 @@ $PY voucher_cache.py clear
    # 每行先清空 G~N，再按显式列映射写入；金额必须是数值类型
    ws[f'O{row}'] = f'=SUM(G{row}:N{row})'
    ```
-   - 插入/删除行后 `insert_rows()` **不会**自动更新 SUM 引用，必须逐行修正 O 列公式
    - 写入前检查 `ws.merged_cells.ranges`；复制行样式用 `copy()`
+   - ⚠️ **不要在数据行中间用 `ws.insert_rows()`**：它既不更新 SUM 引用，也不搬移合并单元格
+     （模板尾部有 `B23:O23` 合并区），会导致小计公式整体错位一行。
+     安全做法是**手工下移**：
+     ```python
+     # 数据行首行=R0（通常4），末行=R1（通常14）；自下而上复制，避免覆盖
+     for r in range(R1, R0-1, -1):
+         for c in range(1, 16):
+             s, d = ws.cell(r, c), ws.cell(r+1, c)
+             d.value, d._style = s.value, copy(s._style)
+     for c in range(1, 16):                       # 清空首行（保留样式）
+         ws.cell(R0, c).value = None
+     for r in range(R0, R1+2):                    # 序号 = 行号-(R0-1)
+         ws.cell(r, 1).value = r - R0 + 1
+     for r in range(R0, 合计行):                  # 重写全部小计公式
+         ws[f'O{r}'] = f'=SUM(G{r}:N{r})'
+     ```
+     完成后必须跑 `validate_report.py` 复查序号连贯性与 O 列公式
 6. **验证**：`$PY scripts/validate_report.py <excel路径>`（校验序号连贯、公式、日期、地址、误餐条件、合计、残留）
 7. **交用户确认**：重点核对住宿拆分、日期连续、同事备注位置、误餐城市标准、大额个人转账归类
 
