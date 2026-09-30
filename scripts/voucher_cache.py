@@ -43,6 +43,7 @@ BUYER = "{{公司全称}}"
 
 IMG_EXT = {".jpg", ".jpeg", ".png", ".heic", ".webp", ".bmp", ".tiff"}
 PDF_EXT = {".pdf"}
+XML_EXT = {".xml"}
 
 TAG_RULES = {
     "火车票": ["高铁", "动车", "二等座", "一等座", "商务座", "候车", "车次", "检票", "铁路", "列车"],
@@ -90,6 +91,68 @@ def cn_amount(s):
             total += num * 0.01
             num = 0
     return round(total + section + num, 2) or None
+
+
+# ---------- XML 权威字段提取（全电发票的 XML 比 OCR 更可靠） ----------
+
+XML_FIELDS = {
+    "amount": "TotalTax-includedAmount",           # 价税合计（报销口径）
+    "amount_cn": "TotalTax-includedAmountInChinese",
+    "invoice_no": "EIid",
+    "issuer": "SellerName",
+    "buyer": "BuyerName",
+    "item": "ItemName",
+    "tax_rate": "TaxRate",
+    "plate": "PlateNumber",
+    "req_time": "RequestTime",
+    "pass_start": "StartDatesOfPassage",           # 通行起始（通行费专用）
+    "pass_end": "EndDatesOfPassage",               # 通行结束
+}
+
+
+def parse_xml_meta(path):
+    """解析全电发票 XML，返回权威字段 dict（失败返回 None）"""
+    try:
+        t = path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return None
+    if "<EInvoice" not in t and "TotalTax-includedAmount" not in t:
+        return None
+    out = {}
+    for key, tag in XML_FIELDS.items():
+        m = re.search(rf"<{tag}>([^<]*)</{tag}>", t)
+        if m and m.group(1).strip():
+            out[key] = m.group(1).strip()
+    if not out:
+        return None
+    try:
+        out["amount"] = round(float(out["amount"]), 2)
+    except (KeyError, ValueError):
+        out.pop("amount", None)
+
+    def norm(v):  # 20260904083141000 → 2026-09-04
+        return f"{v[:4]}-{v[4:6]}-{v[6:8]}" if v and len(v) >= 8 and v[:2] == "20" else v
+
+    if out.get("pass_start"):
+        out["pass_start"] = norm(out["pass_start"])
+    if out.get("pass_end"):
+        out["pass_end"] = norm(out["pass_end"])
+    if out.get("req_time"):
+        out["date"] = out["req_time"][:10]
+    return out
+
+
+def find_xml_for(pdf):
+    """为 PDF 找同名 XML：同目录 / xml 子目录 / 祖父级 xml 子目录（zip 解压结构）"""
+    stem = pdf.stem
+    cands = [pdf.with_suffix(".xml"), pdf.parent / "xml" / f"{stem}.xml"]
+    for anc in list(pdf.parents)[:3]:
+        cands.append(anc / "xml" / f"{stem}.xml")
+        cands.append(anc / f"{stem}.xml")
+    for c in cands:
+        if c.exists():
+            return c
+    return None
 
 
 # ---------- 结构化字段提取 ----------
@@ -276,8 +339,10 @@ def cmd_build(args):
     new_images, new_pdfs = [], []
     for f in files:
         st = f.stat()
-        if not args.force and file_key(f.name, st.st_size, st.st_mtime) in entries:
+        key = file_key(f.name, st.st_size, st.st_mtime)
+        if not args.force and key in entries:
             hit += 1
+            entries[key]["path"] = str(f)      # 文件被移动时同步路径，避免误判失效
             continue
         (new_images if f.suffix.lower() in IMG_EXT else new_pdfs).append(f)
 
@@ -291,8 +356,18 @@ def cmd_build(args):
         text = ocr_map.get(f.name, "")
         if len(text) < 30:
             text = pdf_text_layer(f)
+        meta = parse_pdf_meta(text, f.name)
+        xmlp = find_xml_for(f)
+        if xmlp:
+            x = parse_xml_meta(xmlp)
+            if x:
+                meta.update(x)                    # XML 字段权威，覆盖 OCR 推断
+                if "amount" in x:
+                    meta["amount"] = x["amount"]
+                    meta["amount_source"] = "XML"
+                    meta.pop("amount_alt", None)
         entries[file_key(f.name, f.stat().st_size, f.stat().st_mtime)] = make_entry(
-            f, text, "pdf", parse_pdf_meta(text, f.name))
+            f, text, "pdf", meta)
 
     stale = [k for k, v in entries.items() if not Path(v["path"]).exists()]
     for k in stale:

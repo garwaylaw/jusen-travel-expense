@@ -37,8 +37,10 @@ $PY voucher_cache.py get 源味香
 $PY voucher_cache.py clear
 ```
 
-- 缓存位置：`报销/.workbuddy/cache/vouchers.json`，key = `文件名|大小|mtime`，文件改动自动重识别
+- 缓存位置：`报销/.workbuddy/cache/vouchers.json`，key = `文件名|大小|mtime`，文件改动自动重识别、文件移动自动刷新路径
 - 缓存字段：`text`（OCR 全文）、`hints`（日期/金额/标签）、`meta`（发票号/价税合计/开票方）
+- **全电发票 XML 优先于 OCR**：若 PDF 旁存在同名 XML（含 zip 解压出的 `xml/` 子目录），
+  自动用 XML 的 `TotalTax-includedAmount` 覆盖 OCR 推断的金额，并额外取得车牌、通行日期范围等权威字段
 - **模型分级**：文件搬运/归档/跑脚本等确定性任务下放到 lite 模型子代理；费用归属、地址链、改签判断等推理任务才用主模型
 
 **技能文件分层加载（不要一次全读）**：
