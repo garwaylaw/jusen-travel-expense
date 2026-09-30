@@ -209,6 +209,33 @@ def parse_pdf_meta(text, filename=""):
     if m:
         meta["invoice_no"] = m.group(1)
 
+    # 税率/征收率 —— 归档分类要用。版面常把**金额夹在**「税率/征收率」与真实税率之间
+    # （如 `金额 税率/征收率` → 下一行 `1%`，中间还夹着金额），故：
+    #   ① 优先取品目行内联税率（`*分类*品目 233.81 1%`）
+    #   ② 其次取**独立成行**的税率
+    #   ③ 不做「出现最多的百分数」兜底 —— 会误捕「开6%增值税专票」这类营销文案
+    tr = None
+
+    def _ok(v):
+        return 0 < v <= 20
+
+    m = re.search(r"\*[^*\n]{1,14}\*[^\n]{0,60}?(\d{1,2}(?:\.\d{1,2})?)\s*%", text)
+    if m and _ok(float(m.group(1))):
+        tr = f"{m.group(1)}%"
+    if tr is None:
+        for ln in text.split("\n"):
+            m = re.match(r"^\s*(\d{1,2}(?:\.\d{1,2})?)\s*%\s*$", ln)
+            if m and _ok(float(m.group(1))):
+                tr = f"{m.group(1)}%"
+                break
+    if tr is None:
+        if "不征税" in flat:
+            tr = "不征税"
+        elif "免税" in flat:
+            tr = "免税"
+    if tr:
+        meta["tax_rate"] = tr
+
     names = re.findall(r"名\s*称\s*[：:]\s*([^\n统一社会信用]{4,40})", text)
     sellers = [n.strip() for n in names if BUYER not in n and len(n.strip()) >= 4]
     if sellers:
@@ -390,7 +417,7 @@ def _fmt(e):
         src = m.get("amount_source", "")
         return (f"[pdf] {e['name'][:44]} | {m.get('date') or '-'} | ¥{m['amount']}"
                 f" | {(m.get('issuer') or '-')[:18]} | {','.join(e['hints']['tags']) or '-'}"
-                f" | {src}{alt}")
+                f" | 税率 {m.get('tax_rate') or '-'}{src}{alt}")
     h = e["hints"]
     parts = [f"[{'img' if e['kind']=='image' else 'pdf'}] {e['name'][:44]}"]
     if h["dates"]:
@@ -448,6 +475,32 @@ def cmd_clear(args):
         print("缓存不存在")
 
 
+def cmd_refresh(args):
+    """解析器升级后，从已缓存文本重算 meta —— 不重新 OCR，秒级完成。
+
+    注意：amount_source == 'xml' 的条目以 XML 为权威来源，只补缺失字段不覆盖。
+    """
+    cache = load_cache()
+    entries = cache.get("entries", {})
+    upd = 0
+    for e in entries.values():
+        text = (e.get("text") or "").strip()
+        if len(text) < 10:
+            continue
+        old = e.get("meta") or {}
+        new = parse_pdf_meta(text, e["name"]) if e["kind"] == "pdf" else {}
+        if old.get("amount_source") == "xml":
+            merged = dict(new)
+            merged.update(old)
+        else:
+            merged = new
+        if merged != old:
+            e["meta"] = merged
+            upd += 1
+    save_cache(cache)
+    print(f"重算完成：{upd} 条 meta 更新（未重新 OCR）")
+
+
 def main():
     ap = argparse.ArgumentParser(description="凭证统一缓存（Vision OCR + PDF 渲染识别）")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -467,6 +520,7 @@ def main():
     g.set_defaults(func=cmd_get)
 
     sub.add_parser("stats").set_defaults(func=cmd_stats)
+    sub.add_parser("refresh").set_defaults(func=cmd_refresh)
     sub.add_parser("clear").set_defaults(func=cmd_clear)
 
     args = ap.parse_args()
