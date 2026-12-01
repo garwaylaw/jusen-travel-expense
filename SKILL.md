@@ -2,10 +2,11 @@
 
 ## 概述
 
-JUSEN 公司差旅报销单自动填写与发票匹配。两条工作流：
+JUSEN 公司差旅报销单自动填写与发票匹配。三条工作流：
 
 - **A 报销单填写**：识别费用凭证 → 按规则分类 → 写入 Excel 模板
 - **B 发票下载与匹配**：邮箱下载发票 → 整理归档 → 与报销单费用项目逐一匹配
+- **C 合思差旅申请单**：网页自动化填写/提交合思费控系统的差旅申请单（独立于 A/B，互不依赖）
 
 ## 前置条件
 
@@ -54,6 +55,7 @@ $PY voucher_cache.py clear
 | 填报销单 | `references/rules_core.md` |
 | 发票匹配/归档 | `references/rules_match.md` |
 | 遇到边界情况 | `references/rules_edge.md` |
+| 合思差旅申请单（网页） | `references/rules_hesi.md`（只加载本文件 + 该文件，不加载其余 rules） |
 
 ---
 
@@ -127,6 +129,15 @@ $PY voucher_cache.py clear
      `打车（无发票只有行程单）/`
    - 归档后跑一次 `voucher_cache.py build` 刷新缓存里的 path（命中缓存，不会重识别）
 
+## 工作流程 C：合思差旅申请单（网页自动化）
+
+> 与 A/B 完全独立：不涉及 Excel 模板、OCR 与发票，仅网页操作。规则全部见 `rules_hesi.md`。
+
+1. **打开**：用户提供的已登录 URL（accessToken 每次需刷新）+ `/tmp/pw-config.json` 启动
+2. **填写**：成本中心先填（联动法人实体）→ 行程规划逐段添加（先选交通方式再填城市，防清空）→ 预计金额
+3. **纪律**：每保存一段行程即「存草稿」；提交前按 `rules_hesi.md` 第 7 章清单校验
+4. **提交**：抽屉「提交」→ 确认框「审批流程/推送考勤数据」→「提交」→「知道了」
+
 ## 资源文件
 
 | 文件 | 用途 |
@@ -134,6 +145,7 @@ $PY voucher_cache.py clear
 | `references/rules_core.md` | 填单必读：日期/分类/地址/误餐/模板/Excel |
 | `references/rules_match.md` | 发票匹配、容差、清理、ETC、归档分类 |
 | `references/rules_edge.md` | 边界：代驾、跨日航班、优惠券、个人转账等 |
+| `references/rules_hesi.md` | 合思差旅申请单网页自动化（交互方式/行程段/日期面板/提交） |
 | `scripts/voucher_cache.py` | **统一凭证缓存**（OCR + 摘要 + get + clear） |
 | `scripts/ocr_vision.swift` | Vision OCR 工具源码（图片 + PDF 渲染） |
 | `scripts/validate_report.py` | 报销单验证（15 列） |
